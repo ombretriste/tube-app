@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>TubeCTRL</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="TubeCTRL">
+<meta name="theme-color" content="#0b0b0f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo"></span>TubeCTRL</div>
+  <form id="searchForm" class="searchbar" autocomplete="off">
+    <input id="q" type="search" placeholder="Buscar vídeos o canales" enterkeyhint="search">
+    <button type="submit" aria-label="Buscar">Buscar</button>
+  </form>
+</header>
+
+<main id="view"></main>
+
+<div id="player" class="player" hidden>
+  <div class="player-bar">
+    <button id="pClose" class="pill">⌄ Cerrar</button>
+    <div class="player-actions">
+      <button id="pFav" class="pill">☆ Favorito</button>
+      <button id="pAudio" class="pill">🎧 Solo audio</button>
+      <button id="pNext" class="pill">⏭ Siguiente</button>
+    </div>
+  </div>
+  <div id="pWrap" class="pwrap"><div class="pratio"><div id="yt"></div></div><div id="pCover" class="pcover"></div></div>
+  <div class="pinfo">
+    <h2 id="pTitle"></h2>
+    <div class="pmeta"><span id="pChannel"></span><button id="pSub" class="pill small">+ Suscribirme</button></div>
+    <p id="pNote" class="note"></p>
+  </div>
+</div>
+
+<nav class="tabs">
+  <button data-tab="home" class="on">Inicio</button>
+  <button data-tab="search">Buscar</button>
+  <button data-tab="subs">Canales</button>
+  <button data-tab="lib">Biblioteca</button>
+  <button data-tab="set">Ajustes</button>
+</nav>
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
