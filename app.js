@@ -2,7 +2,7 @@
    Solo JS hasta ES2017: sin ?. ni ??, sin Promise.allSettled. */
 (function () {
   'use strict';
-  var APP_VERSION = '0.3.0';
+  var APP_VERSION = '0.3.1';
   var API = 'https://www.googleapis.com/youtube/v3/';
   var $ = function (id) { return document.getElementById(id); };
 
@@ -369,6 +369,11 @@
       var k = normKey($('syKey').value);
       if (k.length !== 20) return setSyncMsg('⚠️ La clave tiene 20 letras y números.');
       var key = k.replace(/(.{5})(?=.)/g, '$1-');
+      try {
+        setSyncMsg('Comprobando…');
+        var c = await creds(key), r = await post({ action: 'pull', user: c.user, auth: c.auth });
+        if (r.status !== 200) return setSyncMsg('⚠️ ' + syncError(r));   // clave incorrecta: no se guarda
+      } catch (e) { return setSyncMsg('⚠️ ' + e.message); }
       S.sync = { key: key, rev: 0, at: 0 }; save('sync', S.sync); render(); syncNow(true);
     };
   }
