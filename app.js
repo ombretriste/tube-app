@@ -2,7 +2,7 @@
    Solo JS hasta ES2017: sin ?. ni ??, sin Promise.allSettled. */
 (function () {
   'use strict';
-  var APP_VERSION = '0.3.1';
+  var APP_VERSION = '0.3.2';
   var API = 'https://www.googleapis.com/youtube/v3/';
   var $ = function (id) { return document.getElementById(id); };
 

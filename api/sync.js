@@ -1,7 +1,7 @@
 // Función serverless de Vercel: guarda y devuelve los datos CIFRADOS (canales, favoritos, historial) de cada clave de sincronización.
 // El cifrado y el descifrado ocurren en el dispositivo; aquí solo llega un bloque ilegible.
 //
-//   GET  /api/sync                                              -> { configured, vars }  (comprobación)
+//   GET  /api/sync                                              -> { configured }  (comprobación)
 //   POST /api/sync { action: 'register', user, auth }           -> cualquiera puede crear su cuenta
 //   POST /api/sync { action: 'pull', user, auth }              -> { rev, blob, at }
 //   POST /api/sync { action: 'push', user, auth, blob, baseRev } -> { rev } | 409 { rev }
@@ -27,8 +27,12 @@ function findRedisEnv(env = process.env) {
 }
 const { url: REDIS_URL, token: REDIS_TOKEN } = findRedisEnv();
 const MAX_BLOB = 2 * 1024 * 1024;
-const MAX_FAILS = 10;          // intentos fallidos de contraseña…
-const FAIL_WINDOW_S = 15 * 60; // …por cada 15 minutos
+const MAX_FAILS = 10;               // claves incorrectas por cuenta y conexión…
+const FAIL_WINDOW_S = 15 * 60;      // …cada 15 minutos
+const MAX_FAILS_ALL = 200;          // claves incorrectas por cuenta, sumando todas las conexiones…
+const FAIL_ALL_WINDOW_S = 3600;     // …cada hora (al llegar, solo se frena a las conexiones desconocidas)
+const KNOWN_TTL_S = 30 * 86400;     // una conexión que ya entró bien se recuerda 30 días…
+const KNOWN_REFRESH_S = 86400;      // …y se renueva como mucho una vez al día
 const HEX64 = /^[a-f0-9]{64}$/;
 const MAX_SIGNUPS_PER_IP = 5;
 // Escritura condicionada a la revisión: evita pisar cambios de otro dispositivo.
@@ -54,24 +58,37 @@ async function sha256hex(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Comparación en tiempo constante.
-function sameHex(a, b) {
-  if (typeof a !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+// Dirección de quien llama (la pone Vercel, no se puede falsear). En IPv6 cada conexión tiene un
+// bloque /64 entero, así que se usa solo ese prefijo: cambiar de dirección dentro de él no cuenta como otra.
+function clientIp(req) {
+  let ip = String(req.headers?.['x-forwarded-for'] || req.headers?.['x-real-ip'] || 'desconocida').split(',')[0].trim().toLowerCase();
+  ip = ip.replace(/^::ffff:(?=\d+\.)/, '');
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.split('::');
+  const a = head ? head.split(':') : [];
+  const b = tail ? tail.split(':') : [];
+  const full = tail === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b];
+  return `${full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
+
+// Todo en un paso, para que muchas peticiones a la vez no se salten el límite. 1: correcta;
+// 0: incorrecta; -1: demasiados intentos. El fallo de una conexión no se borra cuando entra otra.
+const AUTH_SCRIPT = `
+if tonumber(redis.call('GET', KEYS[2]) or '0') >= tonumber(ARGV[2]) then return -1 end
+local ttl = redis.call('TTL', KEYS[3])
+if ttl == -2 and tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[4]) then return -1 end
+if redis.call('HGET', KEYS[1], 'verifier') == ARGV[1] then
+  if ttl < tonumber(ARGV[7]) then redis.call('SET', KEYS[3], '1', 'EX', ARGV[6]) end
+  return 1
+end
+if redis.call('INCR', KEYS[2]) == 1 then redis.call('EXPIRE', KEYS[2], ARGV[3]) end
+if redis.call('INCR', KEYS[4]) == 1 then redis.call('EXPIRE', KEYS[4], ARGV[5]) end
+return 0`;
 
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  // Comprobación (abrir /api/sync en el navegador): dice si hay base de datos y qué variables
-  // de base de datos ve el servidor (solo los nombres, nunca sus valores).
-  if (req.method === 'GET') {
-    return res.status(200).json({
-      configured: !!(REDIS_URL && REDIS_TOKEN),
-      vars: Object.keys(process.env).filter((k) => /KV|REDIS|UPSTASH|REST_API/.test(k)).sort(),
-    });
-  }
+  // Comprobación (abrir /api/sync en el navegador): dice si hay base de datos.
+  if (req.method === 'GET') return res.status(200).json({ configured: !!(REDIS_URL && REDIS_TOKEN) });
   if (req.method !== 'POST') return res.status(405).json({ error: 'method' });
   if (!REDIS_URL || !REDIS_TOKEN) return res.status(503).json({ error: 'not-configured' });
 
@@ -83,7 +100,6 @@ module.exports = async (req, res) => {
   if (!HEX64.test(user || '') || !HEX64.test(auth || '')) return res.status(400).json({ error: 'bad-request' });
 
   const key = `tub:acct:${user}`;
-  const failKey = `tub:fail:${user}`;
 
   try {
     const verifier = await sha256hex(auth);
@@ -102,17 +118,13 @@ module.exports = async (req, res) => {
       return res.status(200).json({ rev: 0 });
     }
 
-    // Límite de intentos para frenar ataques de fuerza bruta a la contraseña.
-    const fails = Number(await redis('GET', failKey)) || 0;
-    if (fails >= MAX_FAILS) return res.status(429).json({ error: 'too-many' });
-
-    const stored = await redis('HGET', key, 'verifier');
-    if (!stored || !sameHex(stored, verifier)) {
-      await redis('INCR', failKey);
-      await redis('EXPIRE', failKey, FAIL_WINDOW_S);
-      return res.status(401).json({ error: 'auth' }); // mismo error si no existe: no revela usuarios
-    }
-    if (fails) await redis('DEL', failKey);
+    // Clave de sincronización, con límite de intentos por conexión y global (ver AUTH_SCRIPT).
+    const ip = (await sha256hex(`${user}:${clientIp(req)}`)).slice(0, 32);
+    const result = Number(await redis('EVAL', AUTH_SCRIPT, 4,
+      key, `tub:fail:${user}:${ip}`, `tub:known:${user}:${ip}`, `tub:failall:${user}`,
+      verifier, MAX_FAILS, FAIL_WINDOW_S, MAX_FAILS_ALL, FAIL_ALL_WINDOW_S, KNOWN_TTL_S, KNOWN_TTL_S - KNOWN_REFRESH_S));
+    if (result === -1) return res.status(429).json({ error: 'too-many' });
+    if (result !== 1) return res.status(401).json({ error: 'auth' }); // mismo error si no existe: no revela usuarios
 
     if (action === 'pull') {
       const [rev, blob, at] = await redis('HMGET', key, 'rev', 'blob', 'at');
